@@ -5,6 +5,7 @@ CodeVitals tracks performance metrics for code repositories. Your CI reports a s
 ## Features
 
 - **Metrics over time**: Charts for each metric, with zoom and a choice of how much history to show
+- **Metric groups**: Show related metrics in one card and one chart, as lines on the same axis
 - **Regression detection**: Flags changes above 10%, with an optional per-metric noise floor
 - **Baseline normalization**: Compares runs fairly across machines by reporting a base commit alongside each result
 - **Public dashboards**: Share a repository's metrics without requiring sign-in
@@ -80,7 +81,7 @@ The application will be available at:
 ## Usage
 
 1. **Add a repository**: Pick one from GitHub, or create a custom one with a URL
-2. **Define metrics**: In Settings → Metrics, add a key, name and unit for each value you want to track
+2. **Define metrics**: In Settings → Metrics, add a key, name and unit for each value you want to track. Give metrics the same group to show them in one card and one chart. Metrics in a group share an axis, so give them the same unit.
 3. **Copy the token**: Generate a metrics token in the same tab
 4. **Report from CI**: Post your results for each commit (see below)
 5. **Share it**: Optionally make the dashboard public from Settings → Metrics

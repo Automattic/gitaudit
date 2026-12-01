@@ -41,6 +41,7 @@ interface MetricFormState {
   priority: number;
   defaultVisible: boolean;
   minRegressionDelta: number;
+  groupName: string;
 }
 
 const emptyMetricForm: MetricFormState = {
@@ -50,6 +51,7 @@ const emptyMetricForm: MetricFormState = {
   priority: 0,
   defaultVisible: true,
   minRegressionDelta: 0,
+  groupName: '',
 };
 
 function MetricsForm({ owner, repo }: MetricsFormProps) {
@@ -105,6 +107,9 @@ function MetricsForm({ owner, repo }: MetricsFormProps) {
     ? metrics?.find(m => m.id === deleteMetricId)
     : null;
 
+  const editingMetric = editingMetricId !== null ? metrics?.find((m) => m.id === editingMetricId) : null;
+  const groupNames = [...new Set(metrics?.map((m) => m.groupName).filter((name): name is string => !!name))];
+
   // Validate key format
   const isKeyValid = /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(formState.key);
   const isNameValid = formState.name.trim().length > 0;
@@ -126,6 +131,7 @@ function MetricsForm({ owner, repo }: MetricsFormProps) {
       priority: metric.priority,
       defaultVisible: metric.defaultVisible,
       minRegressionDelta: metric.minRegressionDelta ?? 0,
+      groupName: metric.groupName ?? '',
     });
     setError(null);
   }
@@ -149,9 +155,12 @@ function MetricsForm({ owner, repo }: MetricsFormProps) {
           priority: formState.priority,
           defaultVisible: formState.defaultVisible,
           minRegressionDelta: formState.minRegressionDelta,
+          groupName: formState.groupName.trim() || undefined,
         });
         setSuccess('Metric created successfully');
       } else if (editingMetricId !== null) {
+        const groupName = formState.groupName.trim() || null;
+        const groupChanged = groupName !== (editingMetric?.groupName ?? null);
         await updateMutation.mutateAsync({
           id: editingMetricId,
           data: {
@@ -160,6 +169,8 @@ function MetricsForm({ owner, repo }: MetricsFormProps) {
             priority: formState.priority,
             defaultVisible: formState.defaultVisible,
             minRegressionDelta: formState.minRegressionDelta,
+            // Sent only when it changes, so saving other fields never depends on groups
+            ...(groupChanged ? { groupName } : {}),
           },
         });
         setSuccess('Metric updated successfully');
@@ -341,6 +352,17 @@ function MetricsForm({ owner, repo }: MetricsFormProps) {
                   placeholder="e.g., KB"
                 />
 
+                <TextControl
+                  label="Group (optional)"
+                  help={
+                    'Metrics with the same group show in one card and one chart, as lines on the same axis. Give them the same unit.' +
+                    (groupNames.length ? ` Groups so far: ${groupNames.join(', ')}.` : '')
+                  }
+                  value={formState.groupName}
+                  onChange={(value) => setFormState(prev => ({ ...prev, groupName: value }))}
+                  placeholder="e.g., Page Load"
+                />
+
                 <NumberControl
                   label="Priority"
                   help="Lower values appear first"
@@ -390,6 +412,7 @@ function MetricsForm({ owner, repo }: MetricsFormProps) {
                   <th style={{ padding: '0.75rem 0.5rem' }}>Key</th>
                   <th style={{ padding: '0.75rem 0.5rem' }}>Name</th>
                   <th style={{ padding: '0.75rem 0.5rem' }}>Unit</th>
+                  <th style={{ padding: '0.75rem 0.5rem' }}>Group</th>
                   <th style={{ padding: '0.75rem 0.5rem', textAlign: 'center' }}>Priority</th>
                   <th style={{ padding: '0.75rem 0.5rem', textAlign: 'center' }}>Noise floor</th>
                   <th style={{ padding: '0.75rem 0.5rem', textAlign: 'center' }}>Visible</th>
@@ -406,6 +429,7 @@ function MetricsForm({ owner, repo }: MetricsFormProps) {
                     </td>
                     <td style={{ padding: '0.75rem 0.5rem' }}>{metric.name}</td>
                     <td style={{ padding: '0.75rem 0.5rem', color: '#666' }}>{metric.unit || '—'}</td>
+                    <td style={{ padding: '0.75rem 0.5rem', color: '#666' }}>{metric.groupName || '—'}</td>
                     <td style={{ padding: '0.75rem 0.5rem', textAlign: 'center' }}>{metric.priority}</td>
                     <td style={{ padding: '0.75rem 0.5rem', textAlign: 'center', color: '#666' }}>
                       {metric.minRegressionDelta || '—'}

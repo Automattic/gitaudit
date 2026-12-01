@@ -471,6 +471,58 @@ describe('metrics token', () => {
   });
 });
 
+describe('metric groups', () => {
+  const METRICS_PATH = '/api/repos/org/web/metrics';
+
+  const create = async (body) =>
+    call('POST', METRICS_PATH, { token: await session(100, 'ada'), body: { name: body.key, ...body } });
+  const update = async (id, body) =>
+    call('PUT', `${METRICS_PATH}/${id}`, { token: await session(100, 'ada'), body });
+
+  it('stores a group, and leaves metrics without one ungrouped', async () => {
+    const grouped = await create({ key: 'lcp', groupName: '  Page Load  ' });
+    const single = await create({ key: 'size' });
+
+    assert.equal(grouped.status, 201);
+    assert.equal(grouped.body.groupName, 'Page Load');
+    assert.equal(single.body.groupName, null);
+    const { body } = await call('GET', METRICS_PATH);
+    assert.deepEqual(
+      body.map((metric) => [metric.key, metric.groupName]),
+      [
+        ['lcp', 'Page Load'],
+        ['size', null],
+      ]
+    );
+  });
+
+  it('changes a group only when the update names one', async () => {
+    const { body: metric } = await create({ key: 'lcp', groupName: 'Page Load' });
+
+    assert.equal((await update(metric.id, { name: 'LCP' })).body.groupName, 'Page Load');
+    assert.equal((await update(metric.id, { groupName: 'Paint' })).body.groupName, 'Paint');
+    assert.equal((await update(metric.id, { groupName: '' })).body.groupName, null);
+  });
+
+  it('rejects a group that is not a string', async () => {
+    assert.equal((await create({ key: 'lcp', groupName: 5 })).status, 400);
+  });
+
+  it('keeps other metric writes working before the column is added', async () => {
+    await db.query('ALTER TABLE metrics DROP COLUMN group_name');
+    try {
+      const created = await create({ key: 'lcp' });
+      const updated = await update(created.body.id, { name: 'LCP' });
+
+      assert.equal(created.status, 201);
+      assert.equal(updated.status, 200);
+      assert.equal(updated.body.groupName, null);
+    } finally {
+      await db.query('ALTER TABLE metrics ADD COLUMN IF NOT EXISTS group_name VARCHAR(191) NULL');
+    }
+  });
+});
+
 describe('admin routes', () => {
   it('do not exist without a migration key', async () => {
     assert.equal((await call('POST', '/api/admin/schema')).status, 404);

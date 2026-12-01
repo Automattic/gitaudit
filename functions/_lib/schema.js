@@ -76,4 +76,9 @@ export const SCHEMA = [
     INDEX idx_perf_hash_repo (hash, repo_id),
     CONSTRAINT fk_perf_metric FOREIGN KEY (metric_id) REFERENCES metrics (id) ON DELETE CASCADE
   ) ${OPTIONS}`,
+
+  // Metrics with the same group_name share a card and a chart. CREATE TABLE IF NOT EXISTS
+  // doesn't add a column to a table that exists, so the column is added on its own. The
+  // app reads and writes it only when a group is set, so it runs before this does.
+  `ALTER TABLE metrics ADD COLUMN IF NOT EXISTS group_name VARCHAR(191) NULL`,
 ];

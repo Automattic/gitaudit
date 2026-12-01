@@ -22,10 +22,21 @@ const formatMetric = (metric) => ({
   priority: Number(metric.priority),
   defaultVisible: Boolean(Number(metric.default_visible)),
   minRegressionDelta: Number(metric.min_regression_delta),
+  groupName: metric.group_name ?? null,
   createdAt: new Date(Number(metric.created_at)).toISOString(),
 });
 
 const isValidDelta = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+
+// A blank group is no group. Returns undefined when the request leaves the group out.
+function parseGroupName(groupName) {
+  if (groupName === undefined) return undefined;
+  if (groupName === null) return null;
+  if (typeof groupName !== 'string' || groupName.trim().length > 191) {
+    throw new HttpError(400, 'groupName must be a string of at most 191 characters');
+  }
+  return groupName.trim() || null;
+}
 
 // Generate a secure random token
 function generateToken() {
@@ -52,7 +63,7 @@ export function metricRoutes(router) {
 
   // Create a new metric
   router.post(BASE, authenticate, requireRepositoryAdmin, async ({ db, request, repo }) => {
-    const { key, name, unit, priority = 0, defaultVisible = true, minRegressionDelta = 0 } =
+    const { key, name, unit, priority = 0, defaultVisible = true, minRegressionDelta = 0, groupName } =
       await readJson(request);
 
     // Validate key format (alphanumeric + underscores + dashes)
@@ -71,6 +82,8 @@ export function metricRoutes(router) {
       throw new HttpError(400, 'minRegressionDelta must be a non-negative number');
     }
 
+    const parsedGroupName = parseGroupName(groupName);
+
     if (await findMetricByKey(db, repo.id, key)) {
       throw new HttpError(409, 'A metric with this key already exists');
     }
@@ -82,6 +95,7 @@ export function metricRoutes(router) {
       priority,
       defaultVisible,
       minRegressionDelta,
+      groupName: parsedGroupName,
     });
 
     return json(formatMetric(metric), 201);
@@ -131,7 +145,10 @@ export function metricRoutes(router) {
   router.put(`${BASE}/:id`, authenticate, requireRepositoryAdmin, async (context) => {
     const { db } = context;
     const existing = await findRepoMetric(context);
-    const { name, unit, priority, defaultVisible, minRegressionDelta } = await readJson(context.request);
+    const { name, unit, priority, defaultVisible, minRegressionDelta, groupName } = await readJson(
+      context.request
+    );
+    const parsedGroupName = parseGroupName(groupName);
 
     if (name !== undefined && (!name || name.trim().length === 0)) {
       throw new HttpError(400, 'Name cannot be empty');
@@ -148,6 +165,7 @@ export function metricRoutes(router) {
       defaultVisible: defaultVisible !== undefined ? defaultVisible : Number(existing.default_visible),
       minRegressionDelta:
         minRegressionDelta !== undefined ? minRegressionDelta : existing.min_regression_delta,
+      groupName: parsedGroupName,
     });
 
     return json(formatMetric(metric));
