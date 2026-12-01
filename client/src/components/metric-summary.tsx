@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Spinner } from '@wordpress/components';
 import { perfSummaryQueryOptions } from '@/data/queries/perf';
@@ -230,9 +231,14 @@ export interface MetricGroupSummaryProps {
 }
 
 /**
- * Summary content for metrics that share a group: the group's name, then a line per metric.
+ * Summary content for metrics that share a group: the group's name and its first metric,
+ * with a button that shows the others.
  */
 export function MetricGroupSummary({ name, metrics, colors, owner, repo }: MetricGroupSummaryProps) {
+  const [isExpanded, setIsExpanded] = useState(false);
+  const shownMetrics = isExpanded ? metrics : metrics.slice(0, 1);
+  const hiddenCount = metrics.length - 1;
+
   return (
     <>
       <div
@@ -245,7 +251,7 @@ export function MetricGroupSummary({ name, metrics, colors, owner, repo }: Metri
       >
         {name}
       </div>
-      {metrics.map((metric, index) => (
+      {shownMetrics.map((metric, index) => (
         <MetricGroupRow
           key={metric.id}
           metric={metric}
@@ -254,6 +260,30 @@ export function MetricGroupSummary({ name, metrics, colors, owner, repo }: Metri
           repo={repo}
         />
       ))}
+      {hiddenCount > 0 && (
+        <button
+          type="button"
+          aria-expanded={isExpanded}
+          // The card around this selects the group on click
+          onClick={(event) => {
+            event.stopPropagation();
+            setIsExpanded(!isExpanded);
+          }}
+          onKeyDown={(event) => event.stopPropagation()}
+          style={{
+            marginTop: '0.5rem',
+            padding: 0,
+            border: 'none',
+            background: 'none',
+            color: COLORS.primary,
+            cursor: 'pointer',
+            fontFamily: 'inherit',
+            fontSize: '0.75rem',
+          }}
+        >
+          {isExpanded ? 'Show less' : `+${hiddenCount} more`}
+        </button>
+      )}
     </>
   );
 }
