@@ -46,8 +46,8 @@ export const testRepositories = [
 ];
 
 export const metricDefinitions = [
-  { key: 'lcp', name: 'Largest Contentful Paint', unit: 'ms', priority: 100, defaultVisible: true },
-  { key: 'fcp', name: 'First Contentful Paint', unit: 'ms', priority: 90, defaultVisible: true },
+  { key: 'lcp', name: 'Largest Contentful Paint', unit: 'ms', priority: 100, defaultVisible: true, groupName: 'Paint' },
+  { key: 'fcp', name: 'First Contentful Paint', unit: 'ms', priority: 90, defaultVisible: true, groupName: 'Paint' },
   { key: 'cls', name: 'Cumulative Layout Shift', unit: '', priority: 80, defaultVisible: true },
   { key: 'fid', name: 'First Input Delay', unit: 'ms', priority: 70, defaultVisible: true },
   { key: 'ttfb', name: 'Time to First Byte', unit: 'ms', priority: 60, defaultVisible: true },

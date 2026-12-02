@@ -200,11 +200,14 @@ export const findMetric = (db, id) => first(db, 'SELECT * FROM metrics WHERE id 
 export const findMetricByKey = (db, repoId, key) =>
   first(db, 'SELECT * FROM metrics WHERE repo_id = ? AND `key` = ?', repoId, key);
 
+// group_name is only named in a statement when a group is set or changed, so the other
+// metric writes keep working on a database that doesn't have the column yet.
 export async function createMetric(db, repoId, metric) {
+  const group = metric.groupName ? ', group_name' : '';
   await run(
     db,
-    `INSERT INTO metrics (repo_id, \`key\`, name, unit, priority, default_visible, min_regression_delta, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO metrics (repo_id, \`key\`, name, unit, priority, default_visible, min_regression_delta, created_at${group})
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?${group ? ', ?' : ''})`,
     repoId,
     metric.key,
     metric.name,
@@ -212,7 +215,8 @@ export async function createMetric(db, repoId, metric) {
     metric.priority,
     metric.defaultVisible ? 1 : 0,
     metric.minRegressionDelta,
-    Date.now()
+    Date.now(),
+    ...(group ? [metric.groupName] : [])
   );
   return findMetricByKey(db, repoId, metric.key);
 }
@@ -221,13 +225,16 @@ export async function updateMetric(db, id, metric) {
   await run(
     db,
     `UPDATE metrics
-     SET name = ?, unit = ?, priority = ?, default_visible = ?, min_regression_delta = ?
+     SET name = ?, unit = ?, priority = ?, default_visible = ?, min_regression_delta = ?${
+       metric.groupName === undefined ? '' : ', group_name = ?'
+     }
      WHERE id = ?`,
     metric.name,
     metric.unit,
     metric.priority,
     metric.defaultVisible ? 1 : 0,
     metric.minRegressionDelta,
+    ...(metric.groupName === undefined ? [] : [metric.groupName]),
     id
   );
   return findMetric(db, id);

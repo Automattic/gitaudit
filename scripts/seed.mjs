@@ -48,13 +48,28 @@ async function seedRepository(userId, data) {
   await updateMetricsToken(db, repo.id, data.metricsToken);
   await updateMetricsPublic(db, repo.id, data.metricsPublic ? 1 : 0);
 
+  // CI reports every metric of a commit together, so metrics in a group share their commits
+  const groupRuns = new Map();
+
   for (const definition of metricDefinitions) {
     const metric = await createMetric(db, repo.id, { ...definition, minRegressionDelta: 0 });
+    const rows = generatePerfData(metric.id, definition.key, repo.id);
+
+    if (definition.groupName) {
+      const runs = groupRuns.get(definition.groupName);
+      if (runs) {
+        rows.forEach((row, index) => {
+          [row[2], row[6]] = [runs[index][2], runs[index][6]];
+        });
+      } else {
+        groupRuns.set(definition.groupName, rows);
+      }
+    }
 
     // One bulk insert, which the platform's limits wouldn't allow but a local database does
     await db.query(
       'INSERT INTO perf (repo_id, branch, hash, metric_id, value, raw_value, measured_at) VALUES ?',
-      [generatePerfData(metric.id, definition.key, repo.id)]
+      [rows]
     );
   }
 

@@ -1,6 +1,6 @@
 import { useState, useRef, useCallback, useMemo, useEffect, useImperativeHandle, forwardRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQueries, useQuery } from '@tanstack/react-query';
 import { Spinner, Button, Notice } from '@wordpress/components';
 import { Line } from 'react-chartjs-2';
 import {
@@ -16,8 +16,9 @@ import {
 import zoomPlugin from 'chartjs-plugin-zoom';
 import { metricsQueryOptions } from '@/data/queries/metrics';
 import { perfEvolutionQueryOptions } from '@/data/queries/perf';
-import { MetricSummary } from '@/components/metric-summary';
+import { MetricGroupSummary, MetricSummary } from '@/components/metric-summary';
 import type { Metric } from '@/data/api/metrics/types';
+import type { PerfDataPoint } from '@/data/api/perf/types';
 import { formatValueWithUnit } from '@/lib/format';
 
 // Register Chart.js components
@@ -49,6 +50,20 @@ const COLORS = {
   cardActiveBg: '#fff',
 };
 
+// Line colors for metrics that share a chart. Green and red stay free for the
+// improvement and regression markers.
+const GROUP_COLORS = ['#3858e9', '#d97706', '#7c3aed', '#0891b2', '#db2777'];
+
+interface TooltipLine {
+  label: string;
+  color: string;
+  value: string;
+  isRegression: boolean;
+  regressionPercent: number | null;
+  isImprovement: boolean;
+  improvementPercent: number | null;
+}
+
 interface TooltipData {
   isVisible: boolean;
   left?: number;
@@ -59,6 +74,8 @@ interface TooltipData {
   regressionPercent?: number | null;
   isImprovement?: boolean;
   improvementPercent?: number | null;
+  /** One line per metric, for a chart of several metrics */
+  lines?: TooltipLine[];
 }
 
 /**
@@ -160,6 +177,26 @@ function GraphTooltip({
       {tooltipData.value && (
         <div style={{ marginTop: '0.25rem' }}>{tooltipData.value}</div>
       )}
+      {tooltipData.lines?.map((line) => (
+        <div
+          key={line.label}
+          style={{ marginTop: '0.25rem', display: 'flex', alignItems: 'center', gap: '0.375rem', whiteSpace: 'nowrap' }}
+        >
+          <span
+            aria-hidden="true"
+            style={{ width: '8px', height: '8px', borderRadius: '2px', backgroundColor: line.color }}
+          />
+          <span>
+            {line.label}: {line.value}
+          </span>
+          {line.isRegression && (
+            <span style={{ color: '#ffb3b3' }}>⚠ +{line.regressionPercent?.toFixed(1)}%</span>
+          )}
+          {line.isImprovement && (
+            <span style={{ color: '#b3ffb3' }}>✓ -{line.improvementPercent?.toFixed(1)}%</span>
+          )}
+        </div>
+      ))}
     </div>
   );
 }
@@ -350,6 +387,44 @@ function MetricCard({
       }}
     >
       <MetricSummary metric={metric} owner={owner} repo={repo} />
+    </div>
+  );
+}
+
+/**
+ * Card for metrics that share a group, with one line per metric.
+ */
+function MetricGroupCard({
+  name,
+  metrics,
+  owner,
+  repo,
+  isActive,
+  onSelect,
+}: {
+  name: string;
+  metrics: Metric[];
+  owner: string;
+  repo: string;
+  isActive: boolean;
+  onSelect: () => void;
+}) {
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={onSelect}
+      onKeyDown={(e) => e.key === 'Enter' && onSelect()}
+      style={{
+        padding: '1.25rem 1rem',
+        cursor: 'pointer',
+        border: `1px solid ${isActive ? COLORS.primary : COLORS.border}`,
+        borderRadius: '4px',
+        backgroundColor: isActive ? COLORS.cardActiveBg : COLORS.cardBg,
+        minWidth: '150px',
+      }}
+    >
+      <MetricGroupSummary name={name} metrics={metrics} colors={GROUP_COLORS} owner={owner} repo={repo} />
     </div>
   );
 }
@@ -586,6 +661,300 @@ const MetricChart = forwardRef<
   );
 });
 
+interface GroupRow {
+  hash: string;
+  measuredAt: string;
+  /** Each metric's run of this commit, in the order of the group's metrics */
+  points: Array<PerfDataPoint | undefined>;
+}
+
+/**
+ * Line chart of several metrics on one axis, one line per metric
+ */
+const MetricGroupChart = forwardRef<
+  MetricChartHandle,
+  {
+    metrics: Metric[];
+    owner: string;
+    repo: string;
+    limit: number;
+    repoUrl?: string;
+    onZoomChange?: (isZoomed: boolean) => void;
+  }
+>(function MetricGroupChart({ metrics, owner, repo, limit, repoUrl, onZoomChange }, ref) {
+  const chartRef = useRef<ChartJS<'line'>>(null);
+  const [isZoomed, setIsZoomed] = useState(false);
+  const [tooltipData, setTooltipData] = useState<TooltipData>({ isVisible: false });
+
+  // A group holds a few metrics, so this stays well under the platform's request limit
+  const results = useQueries({
+    queries: metrics.map((metric) => perfEvolutionQueryOptions(owner, repo, metric.id, limit)),
+  });
+  const isLoading = results.some((result) => result.isLoading);
+  const metricIds = metrics.map((metric) => metric.id).join(',');
+  const dataVersion = results.map((result) => result.dataUpdatedAt).join(',');
+  const responses = results.map((result) => result.data);
+  const isDownsampled = responses.some((response) => response?.meta.isDownsampled);
+
+  // One row per commit. A metric with no run for a commit leaves a gap that the line spans.
+  const rows = useMemo(() => {
+    const rowsByHash = new Map<string, GroupRow>();
+    responses.forEach((response, metricIndex) => {
+      response?.data.forEach((point) => {
+        let row = rowsByHash.get(point.hash);
+        if (!row) {
+          row = { hash: point.hash, measuredAt: point.measuredAt, points: [] };
+          rowsByHash.set(point.hash, row);
+        }
+        row.points[metricIndex] = point;
+      });
+    });
+    return [...rowsByHash.values()].sort(
+      (a, b) => new Date(a.measuredAt).getTime() - new Date(b.measuredAt).getTime()
+    );
+  }, [dataVersion, metricIds]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      resetZoom: () => {
+        setIsZoomed(false);
+        setTooltipData({ isVisible: false });
+        chartRef.current?.resetZoom();
+        onZoomChange?.(false);
+      },
+      isZoomed,
+    }),
+    [isZoomed, onZoomChange]
+  );
+
+  useEffect(() => {
+    setIsZoomed(false);
+    setTooltipData({ isVisible: false });
+    if (chartRef.current) {
+      chartRef.current.resetZoom();
+    }
+  }, [metricIds, limit]);
+
+  const externalTooltip = useCallback(
+    (context: {
+      chart: ChartJS;
+      tooltip: {
+        opacity: number;
+        caretX: number;
+        caretY: number;
+        dataPoints?: Array<{ dataIndex: number }>;
+      };
+    }) => {
+      const { chart, tooltip } = context;
+
+      if (tooltip.opacity === 0) {
+        setTooltipData({ isVisible: false });
+        return;
+      }
+
+      const { offsetLeft, offsetTop } = chart.canvas;
+      const dataIndex = tooltip.dataPoints?.[0]?.dataIndex;
+      const row = dataIndex !== undefined ? rows[dataIndex] : undefined;
+
+      setTooltipData({
+        isVisible: true,
+        left: offsetLeft + tooltip.caretX,
+        top: offsetTop + tooltip.caretY,
+        hash: row?.hash || '',
+        lines: metrics.flatMap((metric, index) => {
+          const point = row?.points[index];
+          return point
+            ? [
+                {
+                  label: metric.name,
+                  color: GROUP_COLORS[index % GROUP_COLORS.length],
+                  value: formatValueWithUnit(point.value, metric.unit) + (metric.unit ? ` ${metric.unit}` : ''),
+                  isRegression: point.isRegression,
+                  regressionPercent: point.regressionPercent,
+                  isImprovement: point.isImprovement,
+                  improvementPercent: point.improvementPercent,
+                },
+              ]
+            : [];
+        }),
+      });
+    },
+    [rows, metrics]
+  );
+
+  const handleZoomComplete = useCallback(() => {
+    setIsZoomed(true);
+    onZoomChange?.(true);
+  }, [onZoomChange]);
+
+  // The metrics of a group share an axis, labelled in the unit of the first one
+  const axisUnit = metrics[0]?.unit;
+
+  const chartOptions = useMemo(
+    () => ({
+      responsive: true,
+      maintainAspectRatio: false,
+      spanGaps: true,
+      interaction: {
+        mode: 'index' as const,
+        intersect: false,
+      },
+      scales: {
+        x: {
+          ticks: {
+            maxTicksAuto: 8,
+            color: COLORS.neutral,
+            font: {
+              size: 11,
+            },
+          },
+          grid: {
+            display: false,
+          },
+        },
+        y: {
+          min: 0,
+          grid: {
+            color: 'rgba(0, 0, 0, 0.05)',
+          },
+          ticks: {
+            callback: (value: number | string) => formatValueWithUnit(Number(value), axisUnit),
+          },
+        },
+      },
+      plugins: {
+        legend: {
+          display: true,
+          position: 'top' as const,
+          labels: {
+            boxWidth: 12,
+            boxHeight: 12,
+            color: COLORS.neutral,
+          },
+        },
+        tooltip: {
+          events: ['click'] as const,
+          enabled: false,
+          external: externalTooltip,
+        },
+        zoom: {
+          pan: {
+            enabled: true,
+            mode: 'xy' as const,
+            modifierKey: 'shift' as const,
+          },
+          zoom: {
+            drag: {
+              enabled: true,
+              backgroundColor: 'rgba(59, 130, 246, 0.1)',
+            },
+            mode: 'x' as const,
+            onZoomComplete: handleZoomComplete,
+          },
+        },
+      },
+    }),
+    [externalTooltip, handleZoomComplete, axisUnit]
+  );
+
+  const isAllView = limit <= 0;
+
+  const chartData = useMemo(
+    () => ({
+      labels: rows.map((row) =>
+        new Date(row.measuredAt).toLocaleDateString(undefined, {
+          month: 'short',
+          day: 'numeric',
+          year: 'numeric',
+        })
+      ),
+      datasets: metrics.map((metric, index) => {
+        const color = GROUP_COLORS[index % GROUP_COLORS.length];
+        const markerColors = rows.map((row) => {
+          const point = row.points[index];
+          return point?.isRegression ? COLORS.negative : point?.isImprovement ? COLORS.positive : color;
+        });
+        const isFlagged = (row: GroupRow) =>
+          Boolean(row.points[index]?.isRegression || row.points[index]?.isImprovement);
+
+        return {
+          label: metric.name,
+          data: rows.map((row) => row.points[index]?.value ?? null),
+          borderColor: color,
+          backgroundColor: color,
+          borderWidth: 2,
+          pointRadius: isAllView ? 0 : rows.map((row) => (isFlagged(row) ? 6 : 2)),
+          pointHoverRadius: isAllView ? 3 : rows.map((row) => (isFlagged(row) ? 8 : 4)),
+          pointBackgroundColor: isAllView ? color : markerColors,
+          pointBorderColor: isAllView ? color : markerColors,
+          tension: 0.1,
+        };
+      }),
+    }),
+    [rows, metrics, isAllView]
+  );
+
+  if (isLoading) {
+    return (
+      <div style={{ textAlign: 'center', padding: '3rem' }}>
+        <Spinner />
+      </div>
+    );
+  }
+
+  if (!rows.length) {
+    return (
+      <Notice status="info" isDismissible={false}>
+        No performance data recorded yet for these metrics.
+      </Notice>
+    );
+  }
+
+  return (
+    <div style={{ padding: '1.5rem', position: 'relative' }}>
+      <div style={{ height: '400px' }}>
+        <Line key={isAllView ? 'all' : 'detail'} ref={chartRef} data={chartData} options={chartOptions} />
+      </div>
+      <GraphTooltip tooltipData={tooltipData} repoUrl={repoUrl} />
+      {isDownsampled && (
+        <div style={{ textAlign: 'right', fontSize: '0.75rem', color: COLORS.neutral, marginTop: '0.25rem' }}>
+          Showing a sample of the data points
+        </div>
+      )}
+    </div>
+  );
+});
+
+type DashboardCard =
+  | { kind: 'metric'; metric: Metric }
+  | { kind: 'group'; name: string; metrics: Metric[] };
+
+/**
+ * Metrics with the same groupName share one card, placed where the first of them is.
+ * Metrics without a group keep a card each.
+ */
+function toCards(metrics: Metric[]): DashboardCard[] {
+  const cards: DashboardCard[] = [];
+  const groups = new Map<string, Metric[]>();
+
+  for (const metric of metrics) {
+    if (!metric.groupName) {
+      cards.push({ kind: 'metric', metric });
+      continue;
+    }
+    let members = groups.get(metric.groupName);
+    if (!members) {
+      members = [];
+      groups.set(metric.groupName, members);
+      cards.push({ kind: 'group', name: metric.groupName, metrics: members });
+    }
+    members.push(metric);
+  }
+
+  return cards;
+}
+
 export interface MetricsDashboardContentProps {
   owner: string;
   repo: string;
@@ -614,6 +983,15 @@ export function MetricsDashboardContent({ owner, repo, repoUrl }: MetricsDashboa
   const hiddenMetrics = metrics?.filter((m) => !m.defaultVisible) || [];
   const selectedMetric =
     metrics?.find((m) => m.key === selectedMetricKey) || visibleMetrics[0] || metrics?.[0];
+  const cardMetrics = visibleMetrics.length > 0 ? visibleMetrics : metrics || [];
+
+  // A grouped metric opens its group's chart, with the metrics shown beside it: the
+  // cards' metrics, or for one picked from "Other", the other hidden ones.
+  const selectedGroup = selectedMetric?.groupName
+    ? (cardMetrics.includes(selectedMetric) ? cardMetrics : hiddenMetrics).filter(
+        (m) => m.groupName === selectedMetric.groupName
+      )
+    : null;
 
   // Update URL when metric changes
   const handleSelectMetric = (metric: Metric) => {
@@ -659,16 +1037,28 @@ export function MetricsDashboardContent({ owner, repo, repoUrl }: MetricsDashboa
           marginBottom: '1.5rem',
         }}
       >
-        {(visibleMetrics.length > 0 ? visibleMetrics : metrics).map((metric) => (
-          <MetricCard
-            key={metric.id}
-            metric={metric}
-            owner={owner}
-            repo={repo}
-            isActive={selectedMetric?.id === metric.id}
-            onSelect={() => handleSelectMetric(metric)}
-          />
-        ))}
+        {toCards(cardMetrics).map((card) =>
+          card.kind === 'group' ? (
+            <MetricGroupCard
+              key={`group-${card.name}`}
+              name={card.name}
+              metrics={card.metrics}
+              owner={owner}
+              repo={repo}
+              isActive={!!selectedMetric && card.metrics.includes(selectedMetric)}
+              onSelect={() => handleSelectMetric(card.metrics[0])}
+            />
+          ) : (
+            <MetricCard
+              key={card.metric.id}
+              metric={card.metric}
+              owner={owner}
+              repo={repo}
+              isActive={selectedMetric?.id === card.metric.id}
+              onSelect={() => handleSelectMetric(card.metric)}
+            />
+          )
+        )}
         {hiddenMetrics.length > 0 && (
           <OtherMetricsCard
             metrics={hiddenMetrics}
@@ -705,7 +1095,7 @@ export function MetricsDashboardContent({ owner, repo, repoUrl }: MetricsDashboa
                 color: '#1e1e1e',
               }}
             >
-              {selectedMetric.name}
+              {selectedGroup ? selectedMetric.groupName : selectedMetric.name}
             </div>
             <Button
               variant="secondary"
@@ -717,15 +1107,28 @@ export function MetricsDashboardContent({ owner, repo, repoUrl }: MetricsDashboa
             </Button>
           </div>
 
-          <MetricChart
-            ref={chartRef}
-            metric={selectedMetric}
-            owner={owner}
-            repo={repo}
-            limit={limit}
-            repoUrl={repoUrl}
-            onZoomChange={setIsZoomed}
-          />
+          {selectedGroup ? (
+            <MetricGroupChart
+              key={selectedMetric.groupName}
+              ref={chartRef}
+              metrics={selectedGroup}
+              owner={owner}
+              repo={repo}
+              limit={limit}
+              repoUrl={repoUrl}
+              onZoomChange={setIsZoomed}
+            />
+          ) : (
+            <MetricChart
+              ref={chartRef}
+              metric={selectedMetric}
+              owner={owner}
+              repo={repo}
+              limit={limit}
+              repoUrl={repoUrl}
+              onZoomChange={setIsZoomed}
+            />
+          )}
 
           {/* Footer: Limit tabs | Tip */}
           <div

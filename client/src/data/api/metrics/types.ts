@@ -7,6 +7,8 @@ export interface Metric {
   priority: number;
   defaultVisible: boolean;
   minRegressionDelta: number;
+  /** Metrics with the same group share one card and one chart */
+  groupName?: string | null;
   createdAt: string;
 }
 
@@ -17,6 +19,7 @@ export interface CreateMetricInput {
   priority?: number;
   defaultVisible?: boolean;
   minRegressionDelta?: number;
+  groupName?: string;
 }
 
 export interface UpdateMetricInput {
@@ -25,4 +28,5 @@ export interface UpdateMetricInput {
   priority?: number;
   defaultVisible?: boolean;
   minRegressionDelta?: number;
+  groupName?: string | null;
 }
